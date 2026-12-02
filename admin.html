@@ -1007,59 +1007,10 @@ function getAdminKey() {
 
 let isOfflineMode = false;
 
-// Sample complaints for local offline preview when server.js is not yet running
-const samplePreviewComplaints = [
-    {
-        complaintId: "W47-00001",
-        submittedAt: "09/11/2026, 11:30:15 AM",
-        name: "K. Venkateswarlu",
-        mobile: "9440500357",
-        area: "Gouthami Nagar",
-        street: "3rd Street, Near Water Tank",
-        problemType: "Road Damage",
-        description: "Heavy potholes formed after rains causing danger to two-wheelers and school autos.",
-        photoFilename: "",
-        status: "Received"
-    },
-    {
-        complaintId: "W47-00002",
-        submittedAt: "09/11/2026, 12:15:42 PM",
-        name: "P. Lakshmi Devi",
-        mobile: "7981487711",
-        area: "Sanjay Gandhi Nagar",
-        street: "2nd Cross, Lane 4",
-        problemType: "Street Light",
-        description: "Three street lights not working for past one week. Area is dark at night.",
-        photoFilename: "",
-        status: "In Progress"
-    },
-    {
-        complaintId: "W47-00003",
-        submittedAt: "09/11/2026, 01:45:10 PM",
-        name: "Sk. Rahim",
-        mobile: "9848022338",
-        area: "Vengalrao Nagar",
-        street: "C Block 60ft Road",
-        problemType: "Drainage Problem",
-        description: "Underground drainage overflow near the corner junction. Needs urgent jetting machine cleaning.",
-        photoFilename: "",
-        status: "Pending"
-    },
-    {
-        complaintId: "W47-00004",
-        submittedAt: "09/11/2026, 02:20:05 PM",
-        name: "M. Subrahmanyam",
-        mobile: "9988776655",
-        area: "Bank Colony",
-        street: "Main Road",
-        problemType: "Garbage Collection",
-        description: "Sanitation vehicle missed daily collection in our lane for two consecutive days.",
-        photoFilename: "",
-        status: "Completed"
-    }
-];
-
-const API_BASE = (window.location.port === "5500" || window.location.protocol === "file:")
+// Local frontend pages connect to the Node.js API on port 3000.
+const isLocalFrontend = ["localhost", "127.0.0.1"].includes(window.location.hostname)
+    && window.location.port !== "3000";
+const API_BASE = window.location.protocol === "file:" || isLocalFrontend
     ? "http://localhost:3000"
     : "";
 
@@ -1109,25 +1060,29 @@ async function handleInitialSetup(e) {
         return;
     }
 
-    // Sync to server if reachable
     try {
-        await fetch(`${API_BASE}/api/admin/change-password`, {
+        const response = await fetch(`${API_BASE}/api/admin/change-password`, {
             method: "POST",
             headers: { "Content-Type": "application/json", "x-admin-key": newPwd },
             body: JSON.stringify({ newPassword: newPwd })
         });
-    } catch (_) {}
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.message || "Could not save the admin password on the server.");
 
-    localStorage.setItem("ward47_custom_admin_key", newPwd);
-    sessionStorage.setItem("ward47_admin_key", newPwd);
-    isOfflineMode = true;
-    document.getElementById("serverStatusBanner").style.display = "block";
-    document.getElementById("loginModal").style.display = "none";
-    document.getElementById("adminApp").style.display = "block";
-    allComplaints = getOfflineComplaints();
-    updateStats();
-    applyFilters();
-    showToast(adminLang === "te" ? "అడ్మిన్ పాస్‌వర్డ్ సృష్టించబడింది!" : "Admin password created and saved!", "success");
+        localStorage.setItem("ward47_custom_admin_key", newPwd);
+        sessionStorage.setItem("ward47_admin_key", newPwd);
+        isOfflineMode = false;
+        document.getElementById("serverStatusBanner").style.display = "none";
+        document.getElementById("loginModal").style.display = "none";
+        document.getElementById("adminApp").style.display = "block";
+        await loadComplaints();
+        showToast(adminLang === "te" ? "అడ్మిన్ పాస్‌వర్డ్ సృష్టించబడింది!" : "Admin password saved on the server!", "success");
+    } catch (error) {
+        errorElem.textContent = error instanceof TypeError
+            ? "Cannot connect to the backend. Start the Node.js server (npm start) and try again."
+            : error.message;
+        errorElem.style.display = "block";
+    }
 }
 
 function openPasswordModal() {
@@ -1169,9 +1124,9 @@ async function handleSavePassword(e) {
         return;
     }
 
-    // Sync to backend server
+    // Save the new password on the backend before updating the browser session.
     try {
-        await fetch(`${API_BASE}/api/admin/change-password`, {
+        const response = await fetch(`${API_BASE}/api/admin/change-password`, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
@@ -1179,7 +1134,15 @@ async function handleSavePassword(e) {
             },
             body: JSON.stringify({ newPassword: newPwd })
         });
-    } catch (_) {}
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.message || "Could not update the password on the server.");
+    } catch (error) {
+        errorElem.textContent = error instanceof TypeError
+            ? "Cannot connect to the backend. Your password was not changed."
+            : error.message;
+        errorElem.style.display = "block";
+        return;
+    }
 
     localStorage.setItem("ward47_custom_admin_key", newPwd);
     sessionStorage.setItem("ward47_admin_key", newPwd);
@@ -1188,9 +1151,12 @@ async function handleSavePassword(e) {
 }
 
 function getOfflineComplaints() {
-    const portalData = JSON.parse(localStorage.getItem("ward47_portal_complaints") || "[]");
-    if (portalData && portalData.length > 0) return portalData;
-    return samplePreviewComplaints;
+    // Kept only for legacy offline actions; never substitute demo complaints for server data.
+    try {
+        return JSON.parse(localStorage.getItem("ward47_portal_complaints") || "[]");
+    } catch (_) {
+        return [];
+    }
 }
 
 async function handleLogin(e) {
@@ -1201,12 +1167,14 @@ async function handleLogin(e) {
 
     const localSavedKey = getValidAdminKey();
 
-    // 1. Try to verify with server first
+    // 1. Verify credentials with the backend.
     let serverOk = false;
+    let serverStatus = 0;
     try {
         const res = await fetch(`${API_BASE}/api/admin/verify`, {
             headers: { "x-admin-key": key }
         });
+        serverStatus = res.status;
         if (res.ok) {
             serverOk = true;
         } else if (res.status === 401 && localSavedKey && key === localSavedKey) {
@@ -1235,36 +1203,14 @@ async function handleLogin(e) {
         return;
     }
 
-    // 2. Offline / Local verification:
-    if (localSavedKey && key === localSavedKey) {
-        sessionStorage.setItem("ward47_admin_key", key);
-        isOfflineMode = true;
-        document.getElementById("serverStatusBanner").style.display = "block";
-        document.getElementById("loginModal").style.display = "none";
-        document.getElementById("adminApp").style.display = "block";
-        allComplaints = getOfflineComplaints();
-        updateStats();
-        applyFilters();
+    if (!serverOk) {
+        errorElem.textContent = serverStatus === 401
+            ? (adminLang === "te" ? "పాస్‌వర్డ్ తప్పుగా ఉంది." : "Invalid password.")
+            : "Cannot connect to the backend. Start the Node.js server and try again.";
+        errorElem.style.display = "block";
         return;
     }
 
-    // 3. Fallback: if no password was ever set yet, set this one!
-    if (!localSavedKey) {
-        localStorage.setItem("ward47_custom_admin_key", key);
-        sessionStorage.setItem("ward47_admin_key", key);
-        document.getElementById("loginModal").style.display = "none";
-        document.getElementById("adminApp").style.display = "block";
-        allComplaints = getOfflineComplaints();
-        updateStats();
-        applyFilters();
-        return;
-    }
-
-    // 4. Neither matched
-    errorElem.textContent = adminLang === "te"
-        ? "పాస్‌వర్డ్ తప్పుగా ఉంది. దయచేసి సరైన పాస్‌వర్డ్ నమోదు చేయండి."
-        : "Invalid password. Please enter the correct password.";
-    errorElem.style.display = "block";
 }
 
 function handleLogout() {
@@ -1305,13 +1251,8 @@ async function loadComplaints() {
         updateStats();
         applyFilters();
     } catch (err) {
-        // Fallback to offline preview data if server went down
-        isOfflineMode = true;
-        document.getElementById("serverStatusBanner").style.display = "block";
-        allComplaints = samplePreviewComplaints;
-        updateStats();
-        applyFilters();
-        showToast("Server offline. Displaying local preview.", "error");
+        console.error("Could not load server complaints:", err);
+        showToast("Could not load complaints from the server. Check that the backend is running.", "error");
     }
 }
 
@@ -1699,29 +1640,14 @@ document.addEventListener("DOMContentLoaded", () => {
     setAdminLang(adminLang);
     checkLoginView();
     const existingKey = getAdminKey();
-    const validKey = getValidAdminKey();
 
     if (existingKey) {
-        if (window.location.protocol === "file:" || isOfflineMode) {
-            if (validKey && existingKey === validKey) {
-                isOfflineMode = true;
-                document.getElementById("serverStatusBanner").style.display = "block";
-                document.getElementById("loginModal").style.display = "none";
-                document.getElementById("adminApp").style.display = "block";
-                allComplaints = getOfflineComplaints();
-                updateStats();
-                applyFilters();
-            } else {
-                sessionStorage.removeItem("ward47_admin_key");
-            }
-            return;
-        }
-
         fetch(`${API_BASE}/api/admin/verify`, { headers: { "x-admin-key": existingKey } })
             .then(res => {
                 if (res.ok) {
                     document.getElementById("loginModal").style.display = "none";
                     document.getElementById("adminApp").style.display = "block";
+                    isOfflineMode = false;
                     loadComplaints();
                 } else {
                     sessionStorage.removeItem("ward47_admin_key");
@@ -1729,19 +1655,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
             })
             .catch(() => {
-                // If offline
-                if (validKey && existingKey === validKey) {
-                    isOfflineMode = true;
-                    document.getElementById("serverStatusBanner").style.display = "block";
-                    document.getElementById("loginModal").style.display = "none";
-                    document.getElementById("adminApp").style.display = "block";
-                    allComplaints = getOfflineComplaints();
-                    updateStats();
-                    applyFilters();
-                } else {
-                    sessionStorage.removeItem("ward47_admin_key");
-                    checkLoginView();
-                }
+                sessionStorage.removeItem("ward47_admin_key");
+                checkLoginView();
+                const errorElem = document.getElementById("loginError");
+                errorElem.textContent = "Cannot connect to the backend. Start the Node.js server and log in again.";
+                errorElem.style.display = "block";
             });
     }
 });

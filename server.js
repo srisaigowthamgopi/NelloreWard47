@@ -113,31 +113,39 @@ app.post("/api/complaints", upload.single("photo"), async (req, res) => {
     const { name, mobile, area, street, problemType, description } = req.body;
     const required = [name, mobile, area, street, problemType, description];
     if (required.some(value => typeof value !== "string" || !value.trim())) {
+      if (req.file) fs.unlink(req.file.path, () => {});
       return res.status(400).json({ message: "Please fill in all required fields." });
     }
     if (!/^[6-9]\d{9}$/.test(mobile.trim())) {
+      if (req.file) fs.unlink(req.file.path, () => {});
       return res.status(400).json({ message: "Enter a valid 10-digit Indian mobile number." });
     }
     if (name.trim().length > 100 || area.trim().length > 120 ||
         street.trim().length > 120 || description.trim().length > 2000 ||
         problemType.trim().length > 100) {
+      if (req.file) fs.unlink(req.file.path, () => {});
       return res.status(400).json({ message: "One or more fields exceed the allowed length." });
     }
 
     const { workbook, worksheet } = await getWorkbook();
     const complaintId = getNextComplaintId(worksheet);
-    const newRow = worksheet.addRow({
+
+    // Use an ordered row array instead of an object keyed by worksheet.columns.
+    // ExcelJS does not persist JavaScript column keys inside .xlsx files, so
+    // those keys can be missing after the workbook is read for a later request.
+    // An array guarantees every submission is written to the correct columns.
+    const newRow = worksheet.addRow([
       complaintId,
-      submittedAt: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
-      name: safeExcelText(name),
-      mobile: mobile.trim(),
-      area: safeExcelText(area),
-      street: safeExcelText(street),
-      problemType: safeExcelText(problemType),
-      description: safeExcelText(description),
-      photoFilename: req.file ? req.file.filename : "",
-      status: "Received"
-    });
+      new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
+      safeExcelText(name),
+      mobile.trim(),
+      safeExcelText(area),
+      safeExcelText(street),
+      safeExcelText(problemType),
+      safeExcelText(description),
+      req.file ? req.file.filename : "",
+      "Received"
+    ]);
     newRow.alignment = { vertical: "middle" };
     await workbook.xlsx.writeFile(EXCEL_FILE);
     return res.status(201).json({ message: "Complaint stored.", complaintId });

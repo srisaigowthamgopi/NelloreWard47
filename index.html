@@ -731,7 +731,7 @@ function showSearchNotice(message, type = "info") {
     notice.className = `search-notice show ${type}`;
     clearTimeout(searchNoticeTimer);
     searchNoticeTimer = setTimeout(() => {
-        notice.classList.re                move("show");
+        notice.classList.remove("show");
     }, 4000);
 }
 
@@ -777,9 +777,10 @@ complaintForm.addEventListener("submit", async (event) => {
     submitButton.disabled = true;
     submitButton.textContent = dict.btn_submitting || "Submitting...";
 
-    // Route API to Node.js server if opened via VS Code Live Server (port 5500) or local file
-    const isLocalPreview = window.location.port === "5500" || window.location.protocol === "file:";
-    const backendUrl = isLocalPreview
+    // Use the Node.js backend for all submissions. Local preview pages connect to localhost:3000.
+    const isLocalFrontend = ["localhost", "127.0.0.1"].includes(window.location.hostname)
+        && window.location.port !== "3000";
+    const backendUrl = window.location.protocol === "file:" || isLocalFrontend
         ? "http://localhost:3000"
         : "";
 
@@ -789,49 +790,25 @@ complaintForm.addEventListener("submit", async (event) => {
             body: formData
         });
 
-        let result = {};
         const contentType = response.headers.get("content-type") || "";
-        if (contentType.includes("application/json")) {
-            result = await response.json();
-        } else {
-            throw new Error(`Server returned status ${response.status}`);
+        const result = contentType.includes("application/json") ? await response.json() : {};
+
+        if (!response.ok) {
+            throw new Error(result.message || `Server returned status ${response.status}.`);
         }
 
-        if (!response.ok) throw new Error(result.message || dict.err_complaint_failed);
+        if (!result.complaintId) {
+            throw new Error("The server did not return a complaint ID. Please contact the administrator.");
+        }
+
         showMessage((dict.msg_complaint_success || "Complaint submitted successfully! ID: ") + result.complaintId, "success");
         complaintForm.reset();
     } catch (error) {
-        if (!isLocalPreview) {
-            console.error("Complaint submission failed:", error);
-            showMessage(error.message || dict.err_complaint_failed || "Unable to submit your complaint. Please try again.", "error");
-            return;
-        }
-
-        // Automatic Client-Side Storage fallback if Node.js server is not running
-        console.warn("Backend server not detected, storing complaint in browser database:", error);
-
-        const existingComplaints = JSON.parse(localStorage.getItem("ward47_portal_complaints") || "[]");
-        const nextIdNumber = existingComplaints.length + 1;
-        const complaintId = `W47-${String(nextIdNumber).padStart(5, "0")}`;
-
-        const newComplaint = {
-            complaintId: complaintId,
-            submittedAt: new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }),
-            name: document.getElementById("citizenName").value.trim(),
-            mobile: document.getElementById("mobile").value.trim(),
-            area: document.getElementById("area").value.trim(),
-            street: document.getElementById("street").value.trim(),
-            problemType: document.getElementById("problemType").value,
-            description: document.getElementById("description").value.trim(),
-            photoFilename: photo ? photo.name : "",
-            status: "Received"
-        };
-
-        existingComplaints.unshift(newComplaint);
-        localStorage.setItem("ward47_portal_complaints", JSON.stringify(existingComplaints));
-
-        showMessage((dict.msg_complaint_success || "Complaint submitted successfully! Your Complaint ID is: ") + complaintId + " (Saved to Ward Database)", "success");
-        complaintForm.reset();
+        console.error("Complaint submission failed:", error);
+        const message = error instanceof TypeError
+            ? "Cannot connect to the complaint server. Start the Node.js backend and try again."
+            : (error.message || dict.err_complaint_failed || "Unable to submit your complaint. Please try again.");
+        showMessage(message, "error");
     } finally {
         submitButton.disabled = false;
         submitButton.textContent = dict.btn_submit || "Submit Complaint";
